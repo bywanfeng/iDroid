@@ -4,12 +4,12 @@ package dev.idroid.panel;
 
 import java.io.DataInputStream;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.util.concurrent.LinkedBlockingQueue;
+
+import static java.lang.Float.floatToRawIntBits;
 
 /**
  * The client end of ikernel's panel link (kernel/hostlink.h): frames, the panel's power
@@ -26,11 +26,9 @@ final class PanelLink {
     private static final int POINTER = 0x54504449;  // 'IDPT'
     private static final int KEY = 0x594B4449;    // 'IDKY'
     private static final int WHEEL = 0x52434449;  // 'IDCR'
-    private static final int TIME = 0x4D544449;   // 'IDTM'
     private static final int NO_PICTURES = 0x504E4449;  // 'IDNP'
     private static final int SENSOR_RATE = 0x52534449;  // 'IDSR'
     private static final int SENSOR = 0x4E534449;       // 'IDSN'
-    private static final int DEVICE_MOTION = 0x4D444449;  // 'IDDM'
 
     static final int DOWN = 0, MOVE = 1, UP = 2, CANCEL = 3;
     static final int POINTER_ABSOLUTE = 1;
@@ -56,12 +54,11 @@ final class PanelLink {
     private final Listener listener;
     private final android.content.Context context;
     private MotionSensors sensors;
-    private final LinkedBlockingQueue<byte[]> outgoing = new LinkedBlockingQueue<>();
+    private final PanelOutput outgoing = new PanelOutput();
     private volatile boolean running = true;
     private boolean started;
     private int port = PORT;
-    private volatile Socket socket;
-    private long touchTime;  // the time the server has for the touches and samples that follow
+    private Socket socket;
     private boolean firstTouch;
     private volatile boolean ringer = true;  // the ring/silent switch: at ring (ringer())
     private volatile boolean ringerSet;      // true once ringer() has recorded the phone's mode
@@ -89,6 +86,7 @@ final class PanelLink {
         MotionSensors ms;
         synchronized (this) {
             running = false;
+            outgoing.connect(null);
             s = socket;
             r = reader;
             w = writer;
@@ -113,39 +111,26 @@ final class PanelLink {
             firstTouch = false;
             sensors.refreshOrientation();
         }
-        time(nanos);
-        send(packet(trackpad ? TRACKPAD : TOUCH).putInt(finger).putInt(phase).putFloat(x).putFloat(y));
+        outgoing.sample(nanos, false, trackpad ? TRACKPAD : TOUCH, finger, phase,
+                floatToRawIntBits(x), floatToRawIntBits(y));
     }
 
     /** Pointer movement (relative pixels, or normalized 0..1 with POINTER_ABSOLUTE) and button mask. */
-    synchronized void pointer(long nanos, int buttons, int flags, float x, float y) {
-        time(nanos);
-        send(packet(POINTER).putInt(buttons).putInt(flags).putFloat(x).putFloat(y));
+    void pointer(long nanos, int buttons, int flags, float x, float y) {
+        outgoing.sample(nanos, false, POINTER, buttons, flags, floatToRawIntBits(x), floatToRawIntBits(y));
     }
 
     /** A motion sensor's sample (MotionSensors), taken at `nanos` of the monotonic clock. */
-    synchronized void sensor(long nanos, int sensor, float x, float y, float z) {
+    void sensor(long nanos, int sensor, float x, float y, float z) {
         // Drop frequent samples when the writer falls behind touches. Keep orientation
         // events since the next one may not arrive until the phone turns.
-        if (sensor != MotionSensors.ORIENTATION && outgoing.size() > 8) return;
-        time(nanos);
-        send(packet(SENSOR).putInt(sensor).putFloat(x).putFloat(y).putFloat(z));
+        outgoing.sample(nanos, sensor != MotionSensors.ORIENTATION, SENSOR, sensor,
+                floatToRawIntBits(x), floatToRawIntBits(y), floatToRawIntBits(z));
     }
 
     /** Device motion: attitude x, y, z, w, rotation rate, user acceleration (hostlink.h). */
-    synchronized void deviceMotion(long nanos, float[] m) {
-        if (outgoing.size() > 8) return;
-        time(nanos);
-        ByteBuffer b = ByteBuffer.allocate(48).order(ByteOrder.LITTLE_ENDIAN).putInt(DEVICE_MOTION);
-        for (float v : m) b.putFloat(v);
-        send(b.putInt(0));
-    }
-
-    private void time(long nanos) {
-        if (nanos != touchTime) {
-            touchTime = nanos;
-            send(packet(TIME).putLong(nanos).putLong(0));
-        }
+    void deviceMotion(long nanos, float[] m) {
+        outgoing.deviceMotion(nanos, m);
     }
 
     void key(int usage, boolean down) {
@@ -154,7 +139,7 @@ final class PanelLink {
 
     /** Sends a HID key press/release on any usage page (0x07 keyboard, 0x0C consumer). */
     void hidKey(int page, int usage, boolean down) {
-        send(packet(KEY).putInt(page).putInt(usage).putInt(down ? 1 : 0).putInt(0));
+        outgoing.send(KEY, page, usage, down ? 1 : 0, 0);
     }
 
     /** The ring/silent switch's position: at ring, or at silent. Each new server is told it. */
@@ -166,7 +151,7 @@ final class PanelLink {
     }
 
     private void sendRinger() {  // the telephony page's Ringer key, down at ring
-        send(packet(KEY).putInt(0x0B).putInt(0x2E).putInt(ringer ? 1 : 0).putInt(0));
+        hidKey(0x0B, 0x2E, ringer);
     }
 
     /** A wheel's turn (a watch's Digital Crown), in a scroll event's units. */
@@ -175,15 +160,7 @@ final class PanelLink {
     }
 
     void wheel(float dy, float dx) {
-        send(packet(WHEEL).putFloat(dy).putFloat(dx).putInt(0).putInt(0));
-    }
-
-    private static ByteBuffer packet(int magic) {
-        return ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).putInt(magic);
-    }
-
-    private void send(ByteBuffer packet) {
-        if (socket != null) outgoing.offer(packet.array());
+        outgoing.send(WHEEL, floatToRawIntBits(dy), floatToRawIntBits(dx), 0, 0);
     }
 
     private void readLoop() {
@@ -196,13 +173,12 @@ final class PanelLink {
                 s.setTcpNoDelay(true);
                 synchronized (this) {  // a new server has no time for the touches yet
                     if (!running) break;
-                    outgoing.clear();
-                    touchTime = 0;
+                    outgoing.connect(s.getOutputStream());
                     firstTouch = true;
                     socket = s;
                 }
                 // The pictures the GPU's host shows come as its buffers (DisplayLink), not here.
-                if (DisplayLink.LOADED) send(packet(NO_PICTURES).putInt(1).putInt(0).putInt(0).putInt(0));
+                if (DisplayLink.LOADED) outgoing.send(NO_PICTURES, 1, 0, 0, 0);
                 sendRinger();
                 listener.onConnection(this, true);
                 notified = true;
@@ -231,6 +207,7 @@ final class PanelLink {
             } finally {
                 sensors.off();
                 synchronized (this) {
+                    outgoing.connect(null);
                     socket = null;
                 }
                 if (notified) listener.onConnection(this, false);
@@ -246,12 +223,7 @@ final class PanelLink {
     private void writeLoop() {
         while (running) {
             try {
-                byte[] packet = outgoing.take();
-                Socket s = socket;
-                if (s == null) continue;
-                OutputStream out = s.getOutputStream();
-                out.write(packet);
-                out.flush();
+                outgoing.writeNext();
             } catch (InterruptedException e) {
                 return;
             } catch (IOException e) {
