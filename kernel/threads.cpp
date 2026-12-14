@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "threads.h"
+#include "workqueue.h"
 
 #include <linux/futex.h>
 #include <pthread.h>
@@ -33,7 +34,6 @@ long futex(void* addr, int op, int val, const struct timespec* ts = nullptr) {
   return futex_call(addr, op, val, ts);
 }
 
-struct Worker;
 struct Start {
   GuestRegs regs;
   uint32_t port;
@@ -50,6 +50,7 @@ void* host_thread_main(void* arg) {
   ThreadHost* th = thread_prepare();
   guest_signals_set_mask(th, s.sigmask);
   th->thread_port = s.port;
+  Worker::bind(s.worker);
   ILOG(kTrap, "  thread port %#x is host tid %d", s.port, th->host_tid);
   // XNU writes the thread's port into its TSD slot along with the TSD base.
   auto set_port_slot = [&](const GuestRegs& r) {
@@ -75,31 +76,12 @@ void* host_thread_main(void* arg) {
 constexpr uint64_t kWqStackSize = 512 * 1024;
 constexpr uint64_t kPthreadTOffset = 12 * 1024;
 
-struct Request {
-  uint32_t upcall_flags;  // priority and overcommit bits; KEVENT for event delivery
-  uint64_t wl_id = 0;     // WORKLOOP: the workloop to serve
-};
-constexpr uint32_t kFlagWorkloop = 0x00400000;  // WQ_FLAG_THREAD_WORKLOOP
-constexpr uint32_t kFlagKevent = 0x00080000;
-constexpr uint32_t kFlagManager = 0x00100000;  // WQ_FLAG_THREAD_EVENT_MANAGER
 constexpr uint64_t kKeventListLen = 16, kKevSize = 72, kKeventDataSize = 32 * 1024;
 std::atomic<bool> g_kevent_requested[2];  // [0] normal, [1] manager
 std::atomic<bool> g_manager_busy{false};  // one event manager thread at a time
 
-struct Worker {
-  uint64_t stack_base;  // guard page at stack_base
-  uint32_t port;
-  std::atomic<int> wake{0};
-  Request req{};
-  Worker* next_idle = nullptr;
-  uint64_t serving_wl = 0;
-  bool constrained = false;  // counted in g_constrained while it runs its request
-};
-
 Lock g_wq_lock;
 Worker* g_idle = nullptr;
-constexpr int kMaxWorkers = 4096;
-Worker* g_workers[kMaxWorkers];
 int g_nworkers = 0;
 
 // XNU's admission: constrained requests (neither overcommit nor event delivery) run on
@@ -109,19 +91,13 @@ int g_nworkers = 0;
 constexpr int kMaxConstrained = 64;
 constexpr int kMaxThreads = 512;  // WORKQUEUE_MAXTHREADS
 int g_constrained = 0;
-constexpr int kMaxPending = 1024;
-Request g_pending[kMaxPending];
-int g_npending = 0;
-
-bool is_constrained(const Request& rq) {
-  return !(rq.upcall_flags & (0x00010000 /*OVERCOMMIT*/ | kFlagKevent | kFlagWorkloop | kFlagManager));
-}
+PendingRequests g_pending;
 
 uint32_t upcall_from_priority(uint64_t pp) {
   uint32_t qos_bits = static_cast<uint32_t>((pp >> 8) & 0x3fff);
   uint32_t qos = qos_bits ? static_cast<uint32_t>(__builtin_ctz(qos_bits)) + 1 : 4;  // default
   uint32_t f = 0x00040000 /*NEWSPI*/ | 0x00004000 /*PRIO_QOS*/ | (qos & 0xfff);
-  if (pp & 0x80000000ull) f |= 0x00010000;  // OVERCOMMIT
+  if (pp & 0x80000000ull) f |= kFlagOvercommit;
   // The cooperative pool (Swift concurrency): the worker must come up marked as such,
   // or libdispatch drains the ordinary root queue of that QoS and the tasks never run.
   if (pp & 0x08000000ull) f |= 0x01000000;  // _PTHREAD_PRIORITY_COOPERATIVE_FLAG -> WQ_FLAG_THREAD_COOPERATIVE
@@ -206,26 +182,24 @@ bool wq_regs(const Worker& w, uint32_t flags, bool reuse, GuestRegs* out, uint64
 Worker* new_worker() {
   uint64_t size = kWqStackSize + vm::kPage + kPthreadTOffset + g_reg.pthread_size;
   uint64_t base = 0x170000000ull;
-  if (g_nworkers >= kMaxWorkers) return nullptr;
   if (vm::map_anon(&base, size, 0, 1 /*ANYWHERE*/, 3) != 0) return nullptr;
   vm::protect(base, vm::kPage, 0);  // guard
   auto* w = new Worker;
   w->stack_base = base;
   w->port = ipc::kobject_port(mig::Kobj::kThread, 0);
-  g_workers[g_nworkers++] = w;
+  ++g_nworkers;
   return w;
 }
 
 // Called with g_wq_lock held: hands the request to an idle worker or starts one.
 void start_worker(const Request& rq) {
-  bool constrained = is_constrained(rq);
+  bool constrained = rq.constrained();
   if (constrained && g_constrained >= kMaxConstrained) {
-    if (g_npending < kMaxPending) g_pending[g_npending++] = rq;
-    else logf("ikernel: workqueue: constrained request dropped (queue full)");
+    if (!g_pending.push(rq)) logf("ikernel: workqueue: constrained request dropped (queue full)");
     return;
   }
-  if (!g_idle && g_nworkers - (g_idle ? 1 : 0) >= kMaxThreads) {
-    if (g_npending < kMaxPending) g_pending[g_npending++] = rq;
+  if (!g_idle && g_nworkers >= kMaxThreads) {
+    g_pending.push(rq);
     return;
   }
   if (constrained) ++g_constrained;
@@ -258,13 +232,6 @@ void start_worker(const Request& rq) {
   ILOG(kTrap, "  workq: new worker port %#x flags %#x", w->port, rq.upcall_flags);
 }
 
-Worker* worker_of(uint32_t port) {
-  Hold h(g_wq_lock);
-  for (int i = 0; i < g_nworkers; ++i)
-    if (g_workers[i]->port == port) return g_workers[i];
-  return nullptr;
-}
-
 // Blocks until start_worker hands this worker a request (w->req).
 void park_until_request(Worker* w) {
   {
@@ -274,14 +241,9 @@ void park_until_request(Worker* w) {
       w->constrained = false;
     }
     // A waiting request this thread may run: take it instead of parking.
-    for (int i = 0; i < g_npending; ++i) {
-      bool c = is_constrained(g_pending[i]);
-      if (c && g_constrained >= kMaxConstrained) continue;
-      w->req = g_pending[i];
-      for (int k = i + 1; k < g_npending; ++k) g_pending[k - 1] = g_pending[k];
-      --g_npending;
-      if (c) ++g_constrained;
-      w->constrained = c;
+    if (g_pending.pop(g_constrained < kMaxConstrained, w->req)) {
+      w->constrained = w->req.constrained();
+      if (w->constrained) ++g_constrained;
       return;
     }
     w->wake.store(0);
@@ -311,7 +273,7 @@ void restart(trap::Ctx& c, const GuestRegs& r) {
 // events at once if there are some, else park until a request arrives and restart
 // _pthread_wqthread with REUSE by rewriting the saved context.
 void park_worker(trap::Ctx& c, uint64_t changes, int nchanges, bool kevent_thread, bool workloop = false) {
-  Worker* w = worker_of(c.th->thread_port);
+  Worker* w = Worker::current(c.th->thread_port);
   if (!w) fatal("workqueue: unknown worker %#x", c.th->thread_port);
   GuestRegs r;
   if (workloop) {
@@ -363,7 +325,8 @@ void reset_after_fork() {
   g_idle = nullptr;
   g_nworkers = 0;
   g_constrained = 0;
-  g_npending = 0;
+  g_pending.clear();
+  Worker::reset_pool();
   g_kevent_requested[0].store(false);
   g_kevent_requested[1].store(false);
   g_manager_busy.store(false);  // The parent's event manager cannot collect for the child.
