@@ -1341,6 +1341,8 @@ void front_unlock() {
   t_front_read = 0;
 }
 
+using gpulink::SwapEvent;
+
 // Whether the last swap went to the screen as the GPU's own picture (the host's display link),
 // so the panel link has nothing to read of it.
 std::atomic<bool> g_front_on_host{false};
@@ -1349,7 +1351,7 @@ std::atomic<bool> g_front_on_host{false};
 // reads the surface no more. `since_ns` (with by_host): when the compositor gave the swap, which
 // the host times its part of the frame from (kernel/gpu_link.h's kPresent).
 void present(uint32_t swap_id, uint32_t surface_id, bool by_host = false, bool* copied = nullptr,
-             uint64_t since_ns = 0) {
+             uint64_t since_ns = 0, std::vector<SwapEvent>* signals = nullptr) {
   if (copied) *copied = false;
   if (surface_id != g_front.id) {
     iosurface::Props lay;
@@ -1390,7 +1392,7 @@ void present(uint32_t swap_id, uint32_t surface_id, bool by_host = false, bool* 
   hostlink::set_scanout(front_lock, front_unlock);
   // The GPU's picture, where the host shows those: the surface's pages are not read at all.
   const uint64_t period_ns = hostlink::g_refresh_hz > 0 ? 1000000000ull / hostlink::g_refresh_hz : 0;
-  const bool on_host = by_host && gpu::present_surface(surface_id, copied, since_ns, period_ns);
+  const bool on_host = by_host && gpu::present_surface(surface_id, copied, since_ns, period_ns, signals);
   g_front_on_host.store(on_host);
   if (!on_host) hostlink::changed();
 }
@@ -1404,10 +1406,6 @@ void present(uint32_t swap_id, uint32_t surface_id, bool by_host = false, bool* 
 // first swap named). A phone's framebuffer driver does both in the kernel. Here a thread of
 // the process that swaps does, in the swaps' order, so SwapEnd returns at once as the
 // driver's does; the events are the GPU's (kernel/gpu.h), a port of theirs a kernel object.
-struct SwapEvent {
-  uint64_t name;  // the event's port's
-  uint64_t value;
-};
 struct Swap {
   uint32_t id = 0;
   uint32_t surface = 0;
@@ -1493,7 +1491,9 @@ void* show_swaps(void*) {
         ILOG(kMissing, "framebuffer: swap %u is shown before its event %llu reached %llu", swap.id,
              (unsigned long long)e.name, (unsigned long long)e.value);
     bool copied = false;
-    if (swap.surface) present(swap.id, swap.surface, true, &copied, swap.queued_ns);
+    // Do not let this swap's releases overtake a previous uncopied swap.
+    if (swap.surface)
+      present(swap.id, swap.surface, true, &copied, swap.queued_ns, shown.empty() ? &swap.signals : nullptr);
     if (swap.held) iosurface::unhold(swap.surface);
     if (log_on(Log::kFrames)) frames_note(taken_ms, swap.queued_ns / 1000000);
     // The surfaces of the swap before are off the glass.

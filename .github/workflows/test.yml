@@ -83,6 +83,10 @@ jobs:
             exit $status'
       - name: ikernel
         run: scripts/build.sh
+      - name: GPU present releases
+        run: |
+          c++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror tests/host/presentsignaltest.cpp -o build/presentsignaltest
+          build/presentsignaltest --bench
       - name: Host tests
         run: scripts/test-host.sh build
       - name: SurfaceFlinger timestamp tests

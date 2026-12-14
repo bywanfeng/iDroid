@@ -64,6 +64,9 @@ enum Op : uint32_t {
   // is when the compositor gave the swap (its SwapEnd, CLOCK_MONOTONIC nanoseconds) and in[2]
   // the panel's refresh period in nanoseconds: the host times its part of the frame, the swap
   // to the window's picture of it, against the refresh (gpu/host/frame_hint.hpp).
+  // With scalars_out == 2, in[3..] are ordered (event name, value) pairs
+  // to signal only after a successful copy. A reply with two scalars reports
+  // the number of leading pairs signalled in out[1]. See gpu_present.h.
   kPresent = 11,
 
   // Surfaces in place: the GPU works on an IOSurface's own pages (reims-vgpu's surface blocks,

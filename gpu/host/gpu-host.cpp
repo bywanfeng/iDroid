@@ -93,6 +93,7 @@
 #include "RgfxUserClientABI.hpp"
 
 #include "gpu_link.h"
+#include "gpu_present.h"
 
 #include "display_out.hpp"
 #include "frame_hint.hpp"
@@ -660,6 +661,9 @@ class Host {
           rp.scalars_out = 1;
           rp.result = present(static_cast<uint32_t>(rq.in[0]), &rp.out[0], rq.scalars_in > 1 ? rq.in[1] : 0,
                               rq.scalars_in > 2 ? rq.in[2] : 0);
+          gpulink::release_copied(rq, rp, [&](uint64_t name, uint64_t value) {
+            return display_signal(name, value) == kIOReturnSuccess;
+          });
           break;
         case gpulink::kSurfaceRam:
           if (!surfaces_in_place_) {

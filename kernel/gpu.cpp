@@ -349,13 +349,18 @@ struct GonePorts {
 };
 GonePorts* g_gone = nullptr;
 
-// A request of no client's, on `fd`: the reply's result, kIOReturnNotReady where the host is
-// gone.
-int32_t plain_call(int fd, gpulink::Op op, std::initializer_list<uint64_t> in, uint64_t* out0 = nullptr) {
+gpulink::Request plain_request(gpulink::Op op, std::initializer_list<uint64_t> in) {
   gpulink::Request rq{};
   rq.magic = gpulink::kMagic;
   rq.op = op;
   for (uint64_t v : in) rq.in[rq.scalars_in++] = v;
+  return rq;
+}
+
+// A request of no client's, on `fd`: the reply's result, kIOReturnNotReady where the host is
+// gone.
+int32_t plain_call(int fd, gpulink::Op op, std::initializer_list<uint64_t> in, uint64_t* out0 = nullptr) {
+  const auto rq = plain_request(op, in);
   gpulink::Reply rp{};
   std::vector<uint8_t> bytes;
   if (!exchange(fd, rq, nullptr, rp, bytes)) return kIOReturnNotReady;
@@ -798,7 +803,7 @@ namespace {
 int g_display_fd = -1;
 int g_display_pid = 0;
 
-int32_t display_call(gpulink::Op op, std::initializer_list<uint64_t> in, uint64_t* out0 = nullptr) {
+int32_t display_exchange(const gpulink::Request& rq, gpulink::Reply& rp) {
   if (g_host.empty()) return kIOReturnUnsupported;
   if (g_display_pid != getpid()) {  // a fork's child: the parent's connection is not its own
     if (g_display_fd >= 0) ::close(g_display_fd);
@@ -807,12 +812,18 @@ int32_t display_call(gpulink::Op op, std::initializer_list<uint64_t> in, uint64_
   }
   if (g_display_fd < 0) g_display_fd = dial();
   if (g_display_fd < 0) return kIOReturnNotReady;
-  const int32_t r = plain_call(g_display_fd, op, in, out0);
+  std::vector<uint8_t> bytes;
+  const int32_t r = exchange(g_display_fd, rq, nullptr, rp, bytes) ? rp.result : kIOReturnNotReady;
   if (r == kIOReturnNotReady) {  // no answer, or the port names no event
     ::close(g_display_fd);
     g_display_fd = -1;
   }
   return r;
+}
+
+int32_t display_call(gpulink::Op op, std::initializer_list<uint64_t> in) {
+  gpulink::Reply rp{};
+  return display_exchange(plain_request(op, in), rp);
 }
 }  // namespace
 
@@ -822,10 +833,13 @@ bool event_wait(uint64_t name, uint64_t value, uint32_t timeout_ms) {
 
 void event_signal(uint64_t name, uint64_t value) { display_call(gpulink::kEventSignal, {name, value}); }
 
-bool present_surface(uint32_t surface, bool* copied, uint64_t since_ns, uint64_t period_ns) {
-  uint64_t out = 0;
-  const bool shown = display_call(gpulink::kPresent, {surface, since_ns, period_ns}, &out) == 0;
-  if (copied) *copied = shown && out == 1;
+bool present_surface(uint32_t surface, bool* copied, uint64_t since_ns, uint64_t period_ns,
+                     std::vector<gpulink::SwapEvent>* signals) {
+  const auto rq = gpulink::present_request(surface, since_ns, period_ns, signals);
+  gpulink::Reply rp{};
+  const bool shown = display_exchange(rq, rp) == 0;
+  if (copied) *copied = shown && rp.out[0] == 1;
+  if (shown && signals) gpulink::consume_releases(rq, rp, *signals);
   return shown;
 }
 
