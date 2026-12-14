@@ -33,6 +33,7 @@
 #include <unistd.h>
 
 #include "../../kernel/display_link.h"
+#include "frame_counts.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "iDroid", __VA_ARGS__)
 
@@ -68,7 +69,7 @@ static struct Layer* g_layer;
 static int g_left, g_top, g_width, g_height;  // the panel's rectangle on the surface
 static int g_shown = 1;                       // the panel is on
 static float g_alpha = 0;                     // how much the layer shows (Java's boot animation is under it)
-static int64_t g_frames;                      // frames the host has sent, all told
+static struct FrameCounts g_frames;          // cumulative for this app process
 static int g_client = -1;                     // the host's connection
 static uint32_t g_generation;                 // of g_client
 static int g_on_screen;                       // a frame of this client's is the layer's buffer
@@ -568,17 +569,17 @@ static void serve(int fd) {
       for (int i = 0; i < kBuffers; ++i)
         if (g_buffers[i].buffer && g_buffers[i].id == id) b = &g_buffers[i];
       int resized = 0;
-      if (b && g_layer) ++g_frames;
-      if (b && g_layer && !skip) {
+      const int available = b && g_layer;
+      if (available && !skip) {
         apply(b->buffer, b->width, b->height, fence, p.c, p.d);
         resized = g_size_changed;
         g_size_changed = 0;
-        pthread_mutex_unlock(&g_lock);
-      } else {
-        uint32_t generation = g_generation;
-        pthread_mutex_unlock(&g_lock);
-        release_frame(generation, p.c, fence, (p.d & kDisplayReleaseFences) != 0);
       }
+      count_frame(&g_frames, available, skip);
+      uint32_t generation = g_generation;
+      pthread_mutex_unlock(&g_lock);
+      if (!available || skip)
+        release_frame(generation, p.c, fence, (p.d & kDisplayReleaseFences) != 0);
       // ADPF, every call of it made here on the listener: it created the session, it retargets
       // the panel's rate, and it reports the work this frame took (the copy's apply, or the
       // release handed off). Android 13's updateTargetWorkDuration clears the same sample
@@ -912,14 +913,26 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setAlpha(JNIEnv* env, j
   pthread_mutex_unlock(&g_lock);
 }
 
-// How many frames the host has sent: the panel tells from them when iOS's screen moves.
+// Keep the original activity count, including frames skipped while pacing.
 JNIEXPORT jlong JNICALL Java_dev_idroid_panel_DisplayLink_frameCount(JNIEnv* env, jclass cls) {
   (void)env;
   (void)cls;
   pthread_mutex_lock(&g_lock);
-  int64_t n = g_frames;
+  int64_t n = eligible_frames(&g_frames);
   pthread_mutex_unlock(&g_lock);
   return n;
+}
+
+// Diagnostics take one consistent snapshot. Keep JNI allocation outside the frame lock.
+JNIEXPORT jlongArray JNICALL Java_dev_idroid_panel_DisplayLink_frameCountsNative(JNIEnv* env, jclass cls) {
+  (void)cls;
+  pthread_mutex_lock(&g_lock);
+  struct FrameCounts counts = g_frames;
+  pthread_mutex_unlock(&g_lock);
+  jlong values[] = {received_frames(&counts), counts.skipped, counts.unavailable, counts.submitted};
+  jlongArray result = (*env)->NewLongArray(env, 4);
+  if (result) (*env)->SetLongArrayRegion(env, result, 0, 4, values);
+  return result;
 }
 
 // The size of the picture the host's frames carry, as the last one said it, in one read: width

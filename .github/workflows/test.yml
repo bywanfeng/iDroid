@@ -87,6 +87,11 @@ jobs:
         run: scripts/test-host.sh build
       - name: SurfaceFlinger timestamp tests
         run: python3 -m unittest discover -s gpu/perf
+      - name: Panel frame counters
+        run: |
+          mkdir -p build/host
+          cc -std=c11 -Wall -Wextra -Werror tests/android/frame_counts_test.c -o build/host/frame_counts_test
+          build/host/frame_counts_test
       - name: Java unit tests
         run: |
           mkdir -p build/host/java-classes
@@ -102,6 +107,9 @@ jobs:
           javac --release 8 -Xlint:all -Xlint:-options -d build/host/java-classes \
             app/src/dev/idroid/panel/PanelOutput.java tests/android/PanelOutputTest.java
           java -cp build/host/java-classes dev.idroid.panel.PanelOutputTest
+          javac --release 8 -Xlint:all -Xlint:-options -d build/host/java-classes \
+            app/src/dev/idroid/panel/BootStats.java tests/android/BootStatsTest.java
+          java -cp build/host/java-classes dev.idroid.panel.BootStatsTest
           javac --release 8 -Xlint:all -Xlint:-options -d build/host/java-classes \
             app/src/dev/idroid/panel/MacKeyMap.java tests/android/MacKeyMapTest.java
           java -cp build/host/java-classes dev.idroid.panel.MacKeyMapTest

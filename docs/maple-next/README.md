@@ -65,6 +65,24 @@ guest, 1440 × 3168 panel, moving wallpaper and normal Android thermal controls.
 The guest requested 120 Hz except for the Auto comparison. The panel can switch
 to 60 Hz at idle. Keep raw video, logs, identity data and firmware local.
 
+### Panel frame counters
+
+Boot diagnostics shows the most recent eligible receive rate while the panel
+is visible. This rate includes pacing skips and frames on the bitmap fallback.
+The hardware link also reports cumulative counts for the Android app process.
+Subtract two snapshots from the same process to measure a test window. A guest
+restart alone does not reset these totals.
+
+Every valid hardware frame packet contributes to exactly one outcome.
+
+- **Skipped by pacing** means a newer frame superseded an eligible frame.
+- **Missing buffer or layer** takes precedence over pacing when either is absent.
+- **Submitted** means the app returned from `ASurfaceTransaction_apply` for that buffer.
+
+Received equals the sum of all three outcomes. The existing `DisplayLink.frames()`
+includes only skips and submissions. To measure actual display cadence, use
+unique presentation timestamps and verify visible content changes separately.
+
 ### Settings scroll
 
 On `b67ece8`, both settings used the same APK, a measured 120 Hz panel and

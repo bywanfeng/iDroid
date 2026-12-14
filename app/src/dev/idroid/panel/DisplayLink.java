@@ -61,9 +61,17 @@ final class DisplayLink {
         if (view == owner) setAlpha(alpha);
     }
 
-    /** How many frames the layer has been given, all told (0 where there is no layer). */
+    /** Frames received with a known buffer and a layer, including pacing skips. */
     static long frames() {
         return LOADED ? frameCount() : 0;
+    }
+
+    /**
+     * Process totals for the hardware link in order of received, skipped by pacing,
+     * unavailable and submitted. A submitted transaction may never reach the screen.
+     */
+    static long[] frameCounts() {
+        return LOADED ? frameCountsNative() : null;
     }
 
     /**
@@ -126,6 +134,8 @@ final class DisplayLink {
     private static native void setAlpha(float alpha);
 
     private static native long frameCount();
+
+    private static native long[] frameCountsNative();
 
     private static native long frameSizeNative();
 

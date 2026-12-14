@@ -74,6 +74,9 @@ final class BootDiagnostics {
                     b.launched < 0 ? "—" : b.posterGpu ? a.getString(R.string.diag_poster_gpu)
                             : b.gpu ? "GPU" : "CPU");
         }
+        long[] frames = DisplayLink.frameCounts();
+        if (frames != null)
+            boot += "\n\n" + a.getString(R.string.diag_frames, frames[0], frames[1], frames[2], frames[3]);
         return boot + "\n\n" + host;
     }
 }
