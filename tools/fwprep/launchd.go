@@ -412,6 +412,23 @@ func validBinaryPlist(path string) bool {
 // on demand), and all other daemons lose eager RunAtLoad/KeepAlive/LaunchEvents while
 // keeping their MachServices intact so they still launch on demand.
 func pruneLaunchdCache(root string) error {
+	return pruneLaunchdCacheForRadio(root, false)
+}
+
+func nativeRadioJob(label string) bool {
+	switch label {
+	case "com.apple.bluetoothuserd", "com.apple.rapportd", "com.apple.wifip2pd":
+		return true
+	}
+	return false
+}
+
+func pruneLaunchdCacheForRadio(root string, radio bool) error {
+	watch := isWatch(root)
+	version := launchdPruneVersion
+	if radio && !watch {
+		version += "native-radio-v1\n"
+	}
 	xpcDir := filepath.Join(root, "System/Library/xpc")
 	cachePath := filepath.Join(xpcDir, "launchd.plist")
 	origPath := cachePath + ".orig"
@@ -425,7 +442,7 @@ func pruneLaunchdCache(root string) error {
 	var raw []byte
 	var doc map[string]any
 	if origErr == nil {
-		if b, err := os.ReadFile(stampPath); err == nil && string(b) == launchdPruneVersion && validBinaryPlist(cachePath) {
+		if b, err := os.ReadFile(stampPath); err == nil && string(b) == version && validBinaryPlist(cachePath) {
 			return nil
 		}
 		var err error
@@ -455,8 +472,7 @@ func pruneLaunchdCache(root string) error {
 		return origErr
 	}
 
-	watch := isWatch(root)
-	pruneLaunchdDocFor(doc, watch)
+	pruneLaunchdDocForRadio(doc, watch, radio)
 	// iDroid's own jobs go into the same write: a cache made again from .orig never stands
 	// without them, whatever happens after this. (They are built for the phone's system.)
 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok && !watch {
@@ -470,7 +486,7 @@ func pruneLaunchdCache(root string) error {
 	if err := writeFileAtomic(cachePath, out); err != nil {
 		return fmt.Errorf("write launchd.plist: %w", err)
 	}
-	return writeFileAtomic(stampPath, []byte(launchdPruneVersion))
+	return writeFileAtomic(stampPath, []byte(version))
 }
 
 // On a watch the system application is Carousel, and the daemons that keep a phone in
@@ -533,6 +549,10 @@ func disabledLabels(watch bool) []string {
 func pruneLaunchdDoc(doc map[string]any) { pruneLaunchdDocFor(doc, false) }
 
 func pruneLaunchdDocFor(doc map[string]any, watch bool) {
+	pruneLaunchdDocForRadio(doc, watch, false)
+}
+
+func pruneLaunchdDocForRadio(doc map[string]any, watch, radio bool) {
 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok {
 		disabled := map[string]bool{}
 		for _, l := range disabledLabels(watch) {
@@ -547,7 +567,7 @@ func pruneLaunchdDocFor(doc map[string]any, watch bool) {
 			if launchdCoreKeepLabels[label] || launchdEagerLabels[label] || (watch && watchKeepLabels[label]) {
 				continue
 			}
-			if disabled[label] {
+			if disabled[label] && !(radio && !watch && nativeRadioJob(label)) {
 				delete(lds, key)
 				continue
 			}
@@ -676,6 +696,7 @@ func ownJobs(root string, lds map[string]any) bool {
 
 func jobCmd(args []string) error {
 	fl := flag.NewFlagSet("job", flag.ExitOnError)
+	radio := fl.Bool("native-radio", false, "keep iOS Bluetooth and peer services on demand")
 	root := fl.String("root", "", "the root")
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 {
@@ -710,10 +731,10 @@ func jobCmd(args []string) error {
 	if err := stageSystemApps(*root); err != nil {
 		return err
 	}
-	if err := disableDaemons(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), isWatch(*root)); err != nil {
+	if err := disableDaemonsForRadio(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), isWatch(*root), *radio); err != nil {
 		return err
 	}
-	if err := pruneLaunchdCache(*root); err != nil {
+	if err := pruneLaunchdCacheForRadio(*root, *radio); err != nil {
 		return err
 	}
 	if err := refreshCachePatches(*root); err != nil {

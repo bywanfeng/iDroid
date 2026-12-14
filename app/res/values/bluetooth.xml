@@ -1,0 +1,7 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="hci_title">USB Bluetooth for iOS</string>
+    <string name="hci_detail">Experimental. Give iOS exclusive access to an unused external HCI adapter on next guest boot. Android Bluetooth stays independent. Pairing is unverified.</string>
+    <string name="hci_permission">Authorize the USB adapter</string>
+    <string name="hci_missing">Connect exactly one USB Bluetooth HCI adapter, then authorize it.</string>
+</resources>

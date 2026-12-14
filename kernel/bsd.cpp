@@ -37,6 +37,7 @@
 #include "iokit.h"
 #include "torch.h"
 #include "wifi.h"
+#include "bluetooth.h"
 #include "darwin.h"
 #include "loader.h"
 #include "log.h"
@@ -305,6 +306,8 @@ Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
     return host(hostlink::audio_open(lflags & O_CLOEXEC));
   }
   if (!strcmp(host_path, hostlink::kVolumeDevice)) return host(hostlink::volume_open(lflags & O_CLOEXEC));
+  if (bt::owns(g_exe_path) && !strcmp(host_path, "/dev/btwake"))
+    return host(open("/dev/null", O_RDWR | (lflags & O_CLOEXEC)));
   if (!strcmp(host_path, "/dev/fsevents")) return host(open("/dev/null", O_RDONLY | (lflags & O_CLOEXEC)));
   if (!strcmp(host_path, torch::kDevice))
     return host(torch::open_device(lflags & O_ACCMODE, (lflags & O_CLOEXEC) != 0,
@@ -1395,6 +1398,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (fd == kLogFd || fileport::is_endpoint(fd) || proc::is_image_fd(fd)) return Sys::fail(d::EBADF_);
       if (fd >= 0) {
         if (int err = kevent::fd_closed(fd)) return Sys::fail(err);
+        if (bt::owns(g_exe_path)) bt::closed(fd);
         net_fd_closed(fd);
       }
       int lo = fd >= 0 ? net_lo_closing(fd) : -1;
@@ -1442,6 +1446,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (to == kLogFd || fileport::is_endpoint(to) || proc::is_image_fd(to)) return Sys::fail(d::EBADF_);
       if (from != to && to >= 0 && fcntl(from, F_GETFD) >= 0) {
         if (int err = kevent::fd_closed(to)) return Sys::fail(err);
+        if (bt::owns(g_exe_path)) bt::closed(to);
         net_fd_closed(to);
         lo = net_lo_closing(to);
       }
@@ -1456,6 +1461,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (to == kLogFd || fileport::is_endpoint(to) || proc::is_image_fd(to)) return Sys::fail(d::EBADF_);
       if (to >= 0 && fcntl(from, F_GETFD) >= 0) {
         if (int err = kevent::fd_closed(to)) return Sys::fail(err);
+        if (bt::owns(g_exe_path)) bt::closed(to);
         net_fd_closed(to);
         lo = net_lo_closing(to);
       }
@@ -1526,6 +1532,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       uint32_t rdev;
       if (disk_node(hp, &raw, &rdev, nullptr)) return Sys::ok();
       int amode = static_cast<int>(n == B_access ? a[1] : a[2]) & 7;
+      if (bt::owns(g_exe_path) && (!strcmp(hp, "/dev/btwake") || !strcmp(hp, "/dev/uart.bluetooth") ||
+                                   !strcmp(hp, "/dev/cu.bluetooth")))
+        return (amode & X_OK) ? Sys::fail(d::EACCES_) : Sys::ok();
       if (!strcmp(hp, torch::kDevice)) {
         return (amode & X_OK) ? Sys::fail(d::EACCES_) : Sys::ok();
       }
@@ -1629,6 +1638,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           if (!a[2] || !vm::range_in_guest(a[2], 100)) return Sys::fail(d::EFAULT_);
           const char* name = gp<char>(a[2]) + 4;
           uint32_t id = !strncmp(name, "com.apple.network.statistics", 96) ? 2u : 1u;
+          if (bt::owns(g_exe_path) && !strncmp(name, bt::kName, 96)) id = bt::kControl;
           memcpy(gp<void>(a[2]), &id, 4);
           return Sys::ok();
         }
@@ -2231,6 +2241,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_proc_info_extended_id: return proc_info_extended_id(c, a);
     default: {
       Sys r;
+      if (bt::owns(g_exe_path) && bt::call(n, a, &r)) return r;
       if (net_call(n, a, &r)) {
         switch (n) {
           case B_sendto: case B_sendto_nocancel:

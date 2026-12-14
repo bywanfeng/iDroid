@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "loader.h"
+#include "bluetooth.h"
 #include "identity.h"
 #include "isa_compat.h"
 
@@ -954,7 +955,12 @@ uint64_t build_stack(const Image& exe, const char* guest_path, int argc, const c
   ptrs[np++] = static_cast<uint64_t>(argc);
   for (int i = 0; i < argc; ++i) ptrs[np++] = push_str(argv[i]);
   ptrs[np++] = 0;
-  for (int i = 0; i < nenv; ++i) ptrs[np++] = push_str(envp[i]);
+  bool supply_h4 = bt::owns(guest_path);
+  for (int i = 0; i < nenv; ++i) {
+    if (supply_h4 && !strncmp(envp[i], "BT_HCI_TRANSPORT=", 17)) supply_h4 = false;
+    ptrs[np++] = push_str(envp[i]);
+  }
+  if (supply_h4) ptrs[np++] = push_str("BT_HCI_TRANSPORT=H4:POSIX");
   ptrs[np++] = 0;
   ptrs[np++] = push_str(exec_apple);
   for (int i = 0; i < napple; ++i) ptrs[np++] = push_str(apple[i]);

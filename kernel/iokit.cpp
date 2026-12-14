@@ -37,6 +37,7 @@
 #include "signals.h"
 #include "vm.h"
 #include "wifi.h"
+#include "bluetooth.h"
 
 namespace idroid::iokit {
 
@@ -933,6 +934,38 @@ void load() {
   add_virtual_services();
   for (size_t i = 0; i < g_nodes.size() && g_battery < 0; ++i)
     if (conforms(g_nodes[i], "IOPMPowerSource")) g_battery = static_cast<int>(i);
+  if (bt::enabled && g_dt_root >= 0) {
+    uint64_t top = 0;
+    int found = -1;
+    for (size_t i = 0; i < g_nodes.size(); ++i) {
+      const Node& node = g_nodes[i];
+      top = std::max(top, node.id);
+      if ((node.planes & 2) && node.name == "bluetooth") found = static_cast<int>(i);
+    }
+    if (found < 0) {
+      Node n;
+      n.name = "bluetooth";
+      n.cls = "IOPlatformDevice";
+      n.chain = {"IOPlatformDevice", "IOService", "IORegistryEntry", "OSObject"};
+      n.planes = 2;
+      n.parent = g_dt_root;
+      n.id = top + 1;
+      found = static_cast<int>(g_nodes.size());
+      g_nodes[g_dt_root].children.push_back(found);
+      g_nodes.push_back(std::move(n));
+    }
+    auto data = [](const void* p, size_t len) {
+      Value v;
+      v.t = Value::kData;
+      v.s.assign(static_cast<const char*>(p), len);
+      return v;
+    };
+    auto& props = g_nodes[found].props;
+    const uint32_t encoding = 10;  // VM power path, separate H4 selection in loader.cpp
+    set_prop(props, "name", data("bluetooth", 10));
+    set_prop(props, "transport-encoding", data(&encoding, sizeof encoding));
+    set_prop(props, "local-mac-address", data(bt::address, sizeof bt::address));
+  }
   add_network_stack();
   add_smc();
   add_haptics();

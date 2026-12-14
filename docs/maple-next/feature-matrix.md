@@ -37,6 +37,9 @@ P1 covers interoperability, P2 covers device-specific work.
 
 ## Sharing and hardware
 
+[Experimental iOS USB HCI transport and native AirDrop prerequisites](native-radios.md)
+are opt-in. Controller power, pairing and peer transfer still need physical acceptance.
+
 The OneiOS S24 Ultra reports below refer to its rooted stack. Where the source
 does not identify the exact session or direction, leave that detail open. A
 pending result means there is no same-phone end-to-end pass in this run.

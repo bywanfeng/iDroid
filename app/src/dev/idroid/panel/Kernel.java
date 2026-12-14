@@ -142,6 +142,7 @@ final class Kernel {
             cmd.add(String.valueOf(port));
         }
         cmd.addAll(extra);
+        if (device.ios()) UsbHci.start(c, cmd);
         boolean requestsGpu = BootStats.requestsGpu(cmd);
         if (device.ios()) Locales.apply(c, new File(home, "root"));  // Android's languages, region, clock format
         java.util.List<String> program = lines(new File(home, "ikernel.run"));
@@ -173,6 +174,7 @@ final class Kernel {
     }
 
     private static State launchFailed(Context c, BootStats boot, String reason, Exception e) {
+        UsbHci.stop();
         synchronized (boot) { boot.failed = true; }
         ExitReport.save(c, 0, 0, 0);
         Log.e(TAG, reason, e);
@@ -362,6 +364,7 @@ final class Kernel {
             boolean restart;
             synchronized (bootLock) {
                 if (boot != generation) return;  // a later boot owns the marker and the screen
+                UsbHci.stop();
                 String how = null;
                 try {
                     how = new String(java.nio.file.Files.readAllBytes(ended.toPath()),
@@ -512,6 +515,7 @@ final class Kernel {
      * ended in HOST_EXIT_MS is killed. Not on the main thread: boot's callers run it on their own.
      */
     private static void killAll() {
+        UsbHci.stop();
         long began = android.os.SystemClock.uptimeMillis();
         File[] entries = new File("/proc").listFiles();
         if (entries == null) return;

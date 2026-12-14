@@ -228,6 +228,16 @@ public final class SettingsActivity extends Activity {
             // The default is worth knowing only while these still are; a choice just made says what it takes.
             ui.footer(screen, hint != null ? hint : getString(R.string.display_next_boot));
         }
+        if (current.ios()) {
+            android.content.SharedPreferences radio = getSharedPreferences("panel", MODE_PRIVATE);
+            LinearLayout bt = group(null);
+            ui.switchRow(bt, getString(R.string.hci_title), getString(R.string.hci_detail),
+                    radio.getBoolean(UsbHci.KEY, false), (button, checked) -> {
+                        radio.edit().putBoolean(UsbHci.KEY, checked).apply();
+                        if (checked) UsbHci.permission(this);
+                    });
+            row(bt, getString(R.string.hci_permission), null, v -> UsbHci.permission(this));
+        }
         g = group(getString(R.string.panel_brightness));
         android.widget.SeekBar brightness = new android.widget.SeekBar(this);
         android.widget.Switch follow = WindowBrightness.controls(this, null, brightness);

@@ -193,7 +193,11 @@ final class GuestFiles {
                 Log.w(TAG, "no fwprep in this build: cannot register guest daemons");
                 return;
             }
-            Process p = new ProcessBuilder(fwprep.getPath(), "job", "-root", root.getPath())
+            ProcessBuilder job = new ProcessBuilder(fwprep.getPath(), "job", "-root", root.getPath());
+            if (Device.current(c).ios() && c.getSharedPreferences("panel", Context.MODE_PRIVATE)
+                    .getBoolean(UsbHci.KEY, false))
+                job.command().add("-native-radio");
+            Process p = job
                     .redirectErrorStream(true)
                     .redirectOutput(new File(root.getParentFile(), "fwprep-job.log"))
                     .start();

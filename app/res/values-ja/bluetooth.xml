@@ -1,0 +1,7 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="hci_title">iOS 用 USB Bluetooth</string>
+    <string name="hci_detail">実験機能。次回の起動時に未使用の外付け HCI アダプターを iOS が専有します。Android の内蔵 Bluetooth はそのままです。ペアリングは未検証です。</string>
+    <string name="hci_permission">USB アダプターを許可</string>
+    <string name="hci_missing">USB Bluetooth HCI アダプターを 1 台だけ接続して許可してください。</string>
+</resources>

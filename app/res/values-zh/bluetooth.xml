@@ -1,0 +1,7 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="hci_title">iOS 原生蓝牙（USB）</string>
+    <string name="hci_detail">实验功能。授权后，下次启动由 iOS 独占空闲的外接 USB 蓝牙适配器。手机内置蓝牙继续由 Android 管理。配对尚未实机验证。</string>
+    <string name="hci_permission">授权 USB 蓝牙适配器</string>
+    <string name="hci_missing">请只连接一个 USB 蓝牙 HCI 适配器后再授权。</string>
+</resources>
